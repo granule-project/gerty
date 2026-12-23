@@ -38,12 +38,20 @@ jobs:
             os: ubuntu-latest
           # z3-zip: which asset of the latest Z3 release to install
           # (Linux uses the distribution's package instead).
+          #
+          # macos-target: oldest macOS the binary will run on. Without it
+          # the binary requires the runner's own macOS version (e.g. 26 on
+          # macos-latest). 13 matches the oldest macOS of Z3's own builds.
+          # (Pinned rather than macos-latest, i.e. macOS 26, whose jobs
+          # repeatedly failed to get a runner in Dec 2026.)
           - name: macos-arm64
-            os: macos-latest
+            os: macos-15
             z3-zip: "*-arm64-osx-*.zip"
+            macos-target: "13.0"
           - name: macos-x86_64
             os: macos-15-intel
             z3-zip: "*-x64-osx-*.zip"
+            macos-target: "13.0"
           - name: windows-x86_64
             os: windows-latest
             z3-zip: "*-x64-win.zip"
@@ -51,6 +59,9 @@ jobs:
     defaults:
       run:
         shell: bash
+
+    env:
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos-target }}
 
     steps:
       # Keep LF line endings on Windows, so the checkout matches the other platforms.
@@ -105,8 +116,8 @@ jobs:
             ${{ steps.setup.outputs.stack-root }}
             ~/AppData/Local/Programs/stack
             .stack-work
-          key: stack-${{ matrix.os }}-${{ hashFiles('stack.yaml', 'stack-9.2.yaml', 'package.yaml') }}
-          restore-keys: stack-${{ matrix.os }}-
+          key: stack-${{ matrix.os }}-${{ matrix.macos-target }}-${{ hashFiles('stack.yaml', 'stack-9.2.yaml', 'package.yaml') }}
+          restore-keys: stack-${{ matrix.os }}-${{ matrix.macos-target }}-
 
       - name: Build
         run: stack build --test --no-run-tests
@@ -147,6 +158,11 @@ jobs:
           GERTY: ${{ steps.package.outputs.exe }}
         run: |
           "$GERTY" --version
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            otool -l "$GERTY" | grep -A3 LC_BUILD_VERSION
+            MINOS="$(otool -l "$GERTY" | awk '/minos/ {print $2; exit}')"
+            [ "$MINOS" = "$MACOSX_DEPLOYMENT_TARGET" ] || { echo "binary needs macOS $MINOS, expected $MACOSX_DEPLOYMENT_TARGET"; exit 1; }
+          fi
           "$GERTY" examples/gradedId.lam
           # error output includes non-ASCII symbols; check it doesn't crash
           if "$GERTY" tests/cases/negative/typing/grading/zeroUseVarUsed.lam; then
@@ -162,7 +178,9 @@ jobs:
   release:
     name: Attach binaries to release
     needs: build-test
-    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    # Attach whichever platforms built and passed their tests, even if
+    # another platform failed (e.g. no runner was available for it).
+    if: ${{ !cancelled() && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')) }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -176,4 +194,9 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
-        run: gh release upload "$TAG" artifacts/*.tar.gz artifacts/*.zip --clobber --repo "${{ github.repository }}"
+          REPO: ${{ github.repository }}
+        run: |
+          shopt -s nullglob
+          files=(artifacts/*.tar.gz artifacts/*.zip)
+          if [ ${#files[@]} -eq 0 ]; then echo "no binaries were built"; exit 1; fi
+          gh release upload "$TAG" "${files[@]}" --clobber --repo "$REPO"
