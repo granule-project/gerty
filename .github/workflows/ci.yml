@@ -38,8 +38,19 @@ jobs:
             os: macos-latest
           - name: macos-x86_64
             os: macos-15-intel
+          - name: windows-x86_64
+            os: windows-latest
+
+    defaults:
+      run:
+        shell: bash
 
     steps:
+      # Keep LF line endings on Windows, so the checkout matches the other platforms.
+      - name: Disable CRLF conversion
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
       - uses: actions/checkout@v4
         with:
           # When run by hand with a tag, build that tag; otherwise the triggering ref.
@@ -54,7 +65,21 @@ jobs:
         if: runner.os == 'macOS'
         run: brew install z3
 
+      # No package manager we can rely on for an up-to-date Z3 on
+      # Windows, so take the latest official release.
+      - name: Install Z3 (Windows)
+        if: runner.os == 'Windows'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download --repo Z3Prover/z3 --pattern '*-x64-win.zip' --dir "$RUNNER_TEMP"
+          7z x -o"$RUNNER_TEMP/z3" "$RUNNER_TEMP"/*-x64-win.zip > /dev/null
+          Z3_BIN="$(dirname "$(find "$RUNNER_TEMP/z3" -name z3.exe | head -n 1)")"
+          cygpath -w "$Z3_BIN" >> "$GITHUB_PATH"
+          "$Z3_BIN/z3.exe" --version
+
       - name: Set up Haskell Stack
+        id: setup
         uses: haskell-actions/setup@v2
         with:
           enable-stack: true
@@ -63,8 +88,11 @@ jobs:
       - name: Cache Stack
         uses: actions/cache@v4
         with:
+          # stack-root is ~/.stack on Linux/macOS, %APPDATA%\stack on Windows;
+          # on Windows, Stack's GHC and MSYS2 live under Programs\stack.
           path: |
-            ~/.stack
+            ${{ steps.setup.outputs.stack-root }}
+            ~/AppData/Local/Programs/stack
             .stack-work
           key: stack-${{ matrix.os }}-${{ hashFiles('stack.yaml', 'stack-9.2.yaml', 'package.yaml') }}
           restore-keys: stack-${{ matrix.os }}-
@@ -79,7 +107,6 @@ jobs:
 
       - name: Package binary
         id: package
-        shell: bash
         env:
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
@@ -87,18 +114,33 @@ jobs:
           NAME="gerty-${VERSION}-${{ matrix.name }}"
           mkdir -p "dist-bin/$NAME"
           stack install --local-bin-path "dist-bin/$NAME"
-          strip "dist-bin/$NAME/gerty" || true
           cp README.md LICENSE "dist-bin/$NAME/"
-          tar -C dist-bin -czf "dist-bin/$NAME.tar.gz" "$NAME"
-          echo "archive=dist-bin/$NAME.tar.gz" >> "$GITHUB_OUTPUT"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            EXE="gerty.exe"
+            strip "dist-bin/$NAME/$EXE" || true
+            (cd dist-bin && 7z a -tzip "$NAME.zip" "$NAME" > /dev/null)
+            ARCHIVE="dist-bin/$NAME.zip"
+          else
+            EXE="gerty"
+            strip "dist-bin/$NAME/$EXE" || true
+            tar -C dist-bin -czf "dist-bin/$NAME.tar.gz" "$NAME"
+            ARCHIVE="dist-bin/$NAME.tar.gz"
+          fi
+          echo "archive=$ARCHIVE" >> "$GITHUB_OUTPUT"
+          echo "exe=dist-bin/$NAME/$EXE" >> "$GITHUB_OUTPUT"
           echo "name=$NAME" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Smoke test binary
-        shell: bash
+        env:
+          GERTY: ${{ steps.package.outputs.exe }}
         run: |
-          "dist-bin/${{ steps.package.outputs.name }}/gerty" --version
-          "dist-bin/${{ steps.package.outputs.name }}/gerty" examples/gradedId.lam
+          "$GERTY" --version
+          "$GERTY" examples/gradedId.lam
+          # error output includes non-ASCII symbols; check it doesn't crash
+          if "$GERTY" tests/cases/negative/typing/grading/zeroUseVarUsed.lam; then
+            echo "expected a type error"; exit 1
+          fi
 
       - name: Upload binary as workflow artifact
         uses: actions/upload-artifact@v4
@@ -123,4 +165,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
-        run: gh release upload "$TAG" artifacts/*.tar.gz --clobber --repo "${{ github.repository }}"
+        run: gh release upload "$TAG" artifacts/*.tar.gz artifacts/*.zip --clobber --repo "${{ github.repository }}"

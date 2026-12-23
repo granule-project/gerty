@@ -57,7 +57,8 @@ You can see gerty's command line options by running `gerty --help`
 
 You will need [Z3 installed](https://github.com/Z3Prover/z3/releases).
 
-Binary releases for Linux (x86_64) and macOS (arm64 and x86_64) are
+Binary releases for Linux (x86_64), macOS (arm64 and x86_64) and
+Windows (x86_64) are
 attached to each [GitHub release](https://github.com/granule-project/gerty/releases)
 (from v0.1.2 onwards); Z3 must still be installed separately. If you need
 a release for a different operating system then please open an issue and

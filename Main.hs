@@ -30,6 +30,8 @@ import Data.List          (isPrefixOf, partition, intercalate)
 import System.Directory   (doesPathExist)
 import System.Environment (getArgs)
 import System.Exit
+import System.IO          (hSetEncoding, stdout, stderr, utf8)
+import GHC.IO.Encoding    (setLocaleEncoding)
 import qualified System.Clock as Clock
 import Text.Printf
 
@@ -160,9 +162,19 @@ parseArgs args = do
 
 main :: IO ()
 main = do
+  useUtf8
   (opts, args) <- parseArgs =<< getArgs
   let printLn = putStrLn . pprintShowWithOpts (renderOpts opts)
   handleMode printLn opts args
+
+-- | Read source files and write output as UTF-8, whatever the system
+-- | locale (e.g., on Windows, where it is often a legacy code page that
+-- | cannot represent symbols like '≤' that appear in error messages).
+useUtf8 :: IO ()
+useUtf8 = do
+  setLocaleEncoding utf8
+  hSetEncoding stdout utf8
+  hSetEncoding stderr utf8
 
 -- | Dispatch on help / version / file argument, one level of nesting.
 handleMode :: (Doc -> IO ()) -> Options -> [String] -> IO ()

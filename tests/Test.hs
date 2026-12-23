@@ -2,6 +2,8 @@ module Main (main) where
 
 import Control.Monad.IO.Class (liftIO)
 import System.Directory (doesDirectoryExist)
+import System.IO (hSetEncoding, stdout, stderr, utf8)
+import GHC.IO.Encoding (setLocaleEncoding)
 import qualified System.IO.Strict as Strict
 
 import Test.Tasty.HUnit (testCase, assertFailure, assertBool)
@@ -21,6 +23,11 @@ import qualified Language.Gerty.Interpreter as Interpreter
 
 main :: IO ()
 main = do
+  -- test files and error messages contain non-ASCII symbols; don't
+  -- depend on the system locale (e.g., a legacy code page on Windows)
+  setLocaleEncoding utf8
+  hSetEncoding stdout utf8
+  hSetEncoding stderr utf8
   negativeSyntaxFiles <- findNegativeFiles syntaxDirName
   negativeScopeFiles <- findNegativeFiles scopeDirName
   negativeTypingFiles <- findNegativeFiles typingDirName
