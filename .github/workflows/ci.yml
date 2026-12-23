@@ -1,0 +1,202 @@
+# Build and test gerty on every push to main and every pull request.
+#
+# When a GitHub release is published, the same jobs also attach the
+# built `gerty` binary for each platform to that release. To (re)build
+# the binaries for an existing release, run this workflow by hand
+# (Actions > CI > Run workflow) and give the release's tag: that tag
+# is checked out, built and tested, and the binaries attached.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to attach binaries to (leave empty to just build and test)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    # A normal run takes under 10 minutes (more on a cold cache).
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+          # z3-zip: which asset of the latest Z3 release to install
+          # (Linux uses the distribution's package instead).
+          #
+          # macos-target: oldest macOS the binary will run on. Without it
+          # the binary requires the runner's own macOS version (e.g. 26 on
+          # macos-latest). 13 matches the oldest macOS of Z3's own builds.
+          # (Pinned rather than macos-latest, i.e. macOS 26, whose jobs
+          # repeatedly failed to get a runner in Dec 2026.)
+          - name: macos-arm64
+            os: macos-15
+            z3-zip: "*-arm64-osx-*.zip"
+            macos-target: "13.0"
+          - name: macos-x86_64
+            os: macos-15-intel
+            z3-zip: "*-x64-osx-*.zip"
+            macos-target: "13.0"
+          - name: windows-x86_64
+            os: windows-latest
+            z3-zip: "*-x64-win.zip"
+
+    defaults:
+      run:
+        shell: bash
+
+    env:
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos-target }}
+
+    steps:
+      # Keep LF line endings on Windows, so the checkout matches the other platforms.
+      - name: Disable CRLF conversion
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@v7
+        with:
+          # When run by hand with a tag, build that tag; otherwise the triggering ref.
+          ref: ${{ inputs.tag || '' }}
+
+      # The type checker calls out to Z3 (via sbv), at test time and at run time.
+      - name: Install Z3 (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y z3
+
+      # On macOS and Windows, use Z3's own prebuilt release. (Homebrew no
+      # longer has bottles for Intel macOS, so `brew install z3` builds Z3
+      # and its dependencies from source, which takes well over an hour.)
+      - name: Install Z3 (macOS, Windows)
+        if: runner.os != 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          Z3_ZIP: ${{ matrix.z3-zip }}
+        run: |
+          gh release download --repo Z3Prover/z3 --pattern "$Z3_ZIP" --dir "$RUNNER_TEMP/z3-dl"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            7z x -o"$RUNNER_TEMP/z3" "$RUNNER_TEMP"/z3-dl/*.zip > /dev/null
+            Z3_BIN="$(dirname "$(find "$RUNNER_TEMP/z3" -name z3.exe | head -n 1)")"
+            cygpath -w "$Z3_BIN" >> "$GITHUB_PATH"
+          else
+            unzip -q "$RUNNER_TEMP"/z3-dl/*.zip -d "$RUNNER_TEMP/z3"
+            Z3_BIN="$(dirname "$(find "$RUNNER_TEMP/z3" -path '*/bin/z3' -type f | head -n 1)")"
+            echo "$Z3_BIN" >> "$GITHUB_PATH"
+          fi
+          "$Z3_BIN/z3" --version
+
+      - name: Set up Haskell Stack
+        id: setup
+        uses: haskell-actions/setup@v2
+        with:
+          enable-stack: true
+          stack-no-global: true
+
+      - name: Cache Stack
+        uses: actions/cache@v5
+        with:
+          # stack-root is ~/.stack on Linux/macOS, %APPDATA%\stack on Windows;
+          # on Windows, Stack's GHC and MSYS2 live under Programs\stack.
+          path: |
+            ${{ steps.setup.outputs.stack-root }}
+            ~/AppData/Local/Programs/stack
+            .stack-work
+          key: stack-${{ matrix.os }}-${{ matrix.macos-target }}-${{ hashFiles('stack.yaml', 'stack-9.2.yaml', 'package.yaml') }}
+          restore-keys: stack-${{ matrix.os }}-${{ matrix.macos-target }}-
+
+      - name: Build
+        run: stack build --test --no-run-tests
+
+      # Programs in tests/cases/expected-fail are expected to fail
+      # (work in progress); they don't fail the build.
+      - name: Test
+        run: stack test
+
+      - name: Package binary
+        id: package
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          VERSION="${TAG:-$(git rev-parse --short HEAD)}"
+          NAME="gerty-${VERSION}-${{ matrix.name }}"
+          mkdir -p "dist-bin/$NAME"
+          stack install --local-bin-path "dist-bin/$NAME"
+          cp README.md LICENSE "dist-bin/$NAME/"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            EXE="gerty.exe"
+            strip "dist-bin/$NAME/$EXE" || true
+            (cd dist-bin && 7z a -tzip "$NAME.zip" "$NAME" > /dev/null)
+            ARCHIVE="dist-bin/$NAME.zip"
+          else
+            EXE="gerty"
+            strip "dist-bin/$NAME/$EXE" || true
+            tar -C dist-bin -czf "dist-bin/$NAME.tar.gz" "$NAME"
+            ARCHIVE="dist-bin/$NAME.tar.gz"
+          fi
+          echo "archive=$ARCHIVE" >> "$GITHUB_OUTPUT"
+          echo "exe=dist-bin/$NAME/$EXE" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test binary
+        env:
+          GERTY: ${{ steps.package.outputs.exe }}
+        run: |
+          "$GERTY" --version
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            otool -l "$GERTY" | grep -A3 LC_BUILD_VERSION
+            MINOS="$(otool -l "$GERTY" | awk '/minos/ {print $2; exit}')"
+            [ "$MINOS" = "$MACOSX_DEPLOYMENT_TARGET" ] || { echo "binary needs macOS $MINOS, expected $MACOSX_DEPLOYMENT_TARGET"; exit 1; }
+          fi
+          "$GERTY" examples/gradedId.lam
+          # error output includes non-ASCII symbols; check it doesn't crash
+          if "$GERTY" tests/cases/negative/typing/grading/zeroUseVarUsed.lam; then
+            echo "expected a type error"; exit 1
+          fi
+
+      - name: Upload binary as workflow artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: ${{ steps.package.outputs.archive }}
+
+  release:
+    name: Attach binaries to release
+    needs: build-test
+    # Attach whichever platforms built and passed their tests, even if
+    # another platform failed (e.g. no runner was available for it).
+    if: ${{ !cancelled() && (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')) }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          REPO: ${{ github.repository }}
+        run: |
+          shopt -s nullglob
+          files=(artifacts/*.tar.gz artifacts/*.zip)
+          if [ ${#files[@]} -eq 0 ]; then echo "no binaries were built"; exit 1; fi
+          gh release upload "$TAG" "${files[@]}" --clobber --repo "$REPO"

@@ -2,11 +2,14 @@ module Main (main) where
 
 import Control.Monad.IO.Class (liftIO)
 import System.Directory (doesDirectoryExist)
+import System.IO (hSetEncoding, stdout, stderr, utf8)
+import GHC.IO.Encoding (setLocaleEncoding)
 import qualified System.IO.Strict as Strict
 
 import Test.Tasty.HUnit (testCase, assertFailure, assertBool)
 import Test.Tasty (defaultMain, TestTree, testGroup)
 import Test.Tasty.Golden (findByExtension)
+import Test.Tasty.ExpectedFailure (expectFailBecause)
 
 import Language.Gerty.Interpreter (formatErrorDefault)
 import Language.Gerty.TypeChecking.Monad
@@ -20,6 +23,11 @@ import qualified Language.Gerty.Interpreter as Interpreter
 
 main :: IO ()
 main = do
+  -- test files and error messages contain non-ASCII symbols; don't
+  -- depend on the system locale (e.g., a legacy code page on Windows)
+  setLocaleEncoding utf8
+  hSetEncoding stdout utf8
+  hSetEncoding stderr utf8
   negativeSyntaxFiles <- findNegativeFiles syntaxDirName
   negativeScopeFiles <- findNegativeFiles scopeDirName
   negativeTypingFiles <- findNegativeFiles typingDirName
@@ -27,6 +35,7 @@ main = do
   positiveScopeFiles <- findPositiveFiles scopeDirName
   positiveTypingFiles <- findPositiveFiles typingDirName
   exampleFiles <- findExampleFiles
+  expectedFailTypingFiles <- findExpectedFailFiles typingDirName
   defaultMain $
     testGroup "Tests"
       [ testGroup "File tests"
@@ -40,6 +49,9 @@ main = do
             [ fileTestsNegativeSyntax negativeSyntaxFiles
             , fileTestsNegativeScope negativeScopeFiles
             , fileTestsNegativeTyping negativeTypingFiles
+            ]
+          , testGroup "Expected failures (work in progress)"
+            [ fileTestsExpectedFailTyping expectedFailTypingFiles
             ]
           ]
       ]
@@ -79,6 +91,22 @@ fileTestsPositiveTyping = fileTestsPositiveGen "type-checking" "type check" Inte
 -- | The collection of positive examples (should type check)
 fileTestsPositiveExamples :: [FilePath] -> TestTree
 fileTestsPositiveExamples = fileTestsPositiveGen "type-checking examples" "type check" Interpreter.runTypeChecker
+
+
+------------------------------------
+----- Expected failures (WIP) -----
+------------------------------------
+
+
+-- | Files that we would like to type check, but which currently do
+-- | not, e.g., because the underlying theory is still being worked
+-- | out. These are run as positive tests that are expected to fail:
+-- | they do not break the build, but if one starts passing the suite
+-- | reports it so that the file can be moved to 'tests/cases/positive'.
+fileTestsExpectedFailTyping :: [FilePath] -> TestTree
+fileTestsExpectedFailTyping =
+  expectFailBecause "work in progress (see tests/cases/expected-fail/README.md)"
+  . fileTestsPositiveGen "type-checking" "type check" Interpreter.runTypeChecker
 
 
 --------------------------
@@ -128,6 +156,10 @@ negativeTestCasesDir :: FilePath
 negativeTestCasesDir = "tests/cases/negative"
 
 
+expectedFailTestCasesDir :: FilePath
+expectedFailTestCasesDir = "tests/cases/expected-fail"
+
+
 examplesDir, syntaxDirName, scopeDirName, typingDirName :: FilePath
 examplesDir = "examples"
 syntaxDirName = "syntax"
@@ -142,6 +174,10 @@ dlamFileExtensions = [".lam"]
 findNegativeFiles, findPositiveFiles :: FilePath -> IO [FilePath]
 findNegativeFiles dir = findGertyFilesInDir (negativeTestCasesDir <> "/" <> dir)
 findPositiveFiles dir = findGertyFilesInDir (positiveTestCasesDir <> "/" <> dir)
+
+-- | Files that should eventually type check but currently do not.
+findExpectedFailFiles :: FilePath -> IO [FilePath]
+findExpectedFailFiles dir = findGertyFilesInDir (expectedFailTestCasesDir <> "/" <> dir)
 
 findExampleFiles :: IO [FilePath]
 findExampleFiles = findGertyFilesInDir examplesDir

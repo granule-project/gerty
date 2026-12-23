@@ -90,5 +90,6 @@ tests:
     - directory
     - strict
     - tasty
+    - tasty-expected-failure
     - tasty-golden
     - tasty-hunit
