@@ -1,0 +1,31 @@
+-- EXPECTED FAILURE (work in progress): the dependent second projection.
+--
+-- This does not currently type check, and it is not clear that it should
+-- in GrTT as implemented. The tensor eliminator (TenCut) requires both
+-- components of a pair to be used with the same grade, so 'fst' can only
+-- discard the second component if it is boxed at grade 0:
+--
+--   fst : ... -> <w : a * [.0] b w> -> a
+--
+-- But then:
+--   * 'snd' below applies 'fst' to 'p : <x : a * b x>', whose second
+--     component is not boxed, so 'fst a b p' is ill-typed; and
+--   * if 'p' is given the boxed type instead, the body of 'snd' can't use
+--     the second component, since it is only available at grade 0.
+-- Also, 'fst a b <x, y>' only normalises to 'x' if 'case y of [z] -> x'
+-- reduces when 'y' is a variable (a box eta rule, see PR #5).
+--
+-- The non-dependent second projection does type check (first component
+-- boxed at grade 0); see tests/cases/positive/typing/builtins/pairs.lam.
+
+fst : (a : Type 0) (b : a -> Type 0) -> <w : a * [.0] b w> -> a
+fst = \a b p -> case p of <x, y> -> case y of [z] -> x
+
+snd : (a : Type 0) (b : a -> Type 0) (p : <x : a * b x>) -> b (fst a b p)
+snd = \a b p -> case p as z in b (fst a b z) of <x, y> -> y
+
+-- The checker should be able to first normalise 'fst a b p' to
+-- 'case p of <x, y> -> x', then should be able to see that the 'x' in
+-- '<x : a * b x>' is equivalent to this.
+snd' : (a : Type 0) (b : a -> Type 0) (p : <x : a * b x>) -> b (fst a b p)
+snd' = \a b p -> case p of <x, y> -> y

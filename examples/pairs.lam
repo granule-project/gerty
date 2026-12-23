@@ -27,13 +27,14 @@ fst = \a b p -> case p of <x, y> -> case y of [z] -> x
 fst' : (a b : Type 0) -> <a * [.0] b> -> a
 fst' = \a b p -> fst a (\x -> b) p
 
--- The second projection
-snd : (a : Type 0) (b : a -> Type 0) (p : <x : a * b x>) -> b (fst a b p)
-snd = \a b p -> case p as z in b (fst a b z) of <x, y> -> y
-
--- Second projection on non-dependent pairs
-snd' : (a b : Type 0) -> <a * b> -> b
-snd' = \a b p -> snd a (\x -> b) p
+-- Second projection on non-dependent pairs. Dually to 'fst', the first
+-- component is boxed at grade 0 so that it can be discarded.
+-- (The dependent second projection
+--    snd : (a : Type 0) (b : a -> Type 0) (p : <x : a * b x>) -> b (fst a b p)
+-- does not currently type check: see
+-- tests/cases/expected-fail/typing/dependentSnd.lam.)
+snd' : (a b : Type 0) -> <[.0] a * b> -> b
+snd' = \a b p -> case p of <x, y> -> case x of [z] -> y
 
 -- Pair eliminator
 letTen : (a : Type 0) (b : a -> Type 0) (c : Type 0) -> ((x : a) -> b x -> c) -> <x : a * b x> -> c

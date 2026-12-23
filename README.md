@@ -57,7 +57,10 @@ You can see gerty's command line options by running `gerty --help`
 
 You will need [Z3 installed](https://github.com/Z3Prover/z3/releases).
 
-Binary releases are currently available for MacOS only. If you need a release for a different operation system then please open an issue and
+Binary releases for Linux (x86_64) and macOS (arm64 and x86_64) are
+attached to each [GitHub release](https://github.com/granule-project/gerty/releases)
+(from v0.1.2 onwards); Z3 must still be installed separately. If you need
+a release for a different operating system then please open an issue and
 we will try to get that to you as soon as we can.
 
 To build gerty from source, make sure you have Stack on your system.
@@ -76,6 +79,9 @@ This will instance the `gerty` binary for you.
 ## Directory structure
 
 - `src` contains the majority of the source code for the project
+- `tests/cases/expected-fail` contains programs that should
+  eventually type check but currently don't (work in progress); the
+  test suite runs them as expected failures (see the README there)
 - `tests/cases/legacy` contains old examples and tests which
   are incompatible with the current format of the language
   (but may be reintroduced if certain language features are

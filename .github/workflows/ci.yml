@@ -1,0 +1,126 @@
+# Build and test gerty on every push to main and every pull request.
+#
+# When a GitHub release is published, the same jobs also attach the
+# built `gerty` binary for each platform to that release. To (re)build
+# the binaries for an existing release, run this workflow by hand
+# (Actions > CI > Run workflow) and give the release's tag: that tag
+# is checked out, built and tested, and the binaries attached.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to attach binaries to (leave empty to just build and test)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-x86_64
+            os: ubuntu-latest
+          - name: macos-arm64
+            os: macos-latest
+          - name: macos-x86_64
+            os: macos-15-intel
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # When run by hand with a tag, build that tag; otherwise the triggering ref.
+          ref: ${{ inputs.tag || '' }}
+
+      # The type checker calls out to Z3 (via sbv), at test time and at run time.
+      - name: Install Z3 (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y z3
+
+      - name: Install Z3 (macOS)
+        if: runner.os == 'macOS'
+        run: brew install z3
+
+      - name: Set up Haskell Stack
+        uses: haskell-actions/setup@v2
+        with:
+          enable-stack: true
+          stack-no-global: true
+
+      - name: Cache Stack
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.stack
+            .stack-work
+          key: stack-${{ matrix.os }}-${{ hashFiles('stack.yaml', 'stack-9.2.yaml', 'package.yaml') }}
+          restore-keys: stack-${{ matrix.os }}-
+
+      - name: Build
+        run: stack build --test --no-run-tests
+
+      # Programs in tests/cases/expected-fail are expected to fail
+      # (work in progress); they don't fail the build.
+      - name: Test
+        run: stack test
+
+      - name: Package binary
+        id: package
+        shell: bash
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          VERSION="${TAG:-$(git rev-parse --short HEAD)}"
+          NAME="gerty-${VERSION}-${{ matrix.name }}"
+          mkdir -p "dist-bin/$NAME"
+          stack install --local-bin-path "dist-bin/$NAME"
+          strip "dist-bin/$NAME/gerty" || true
+          cp README.md LICENSE "dist-bin/$NAME/"
+          tar -C dist-bin -czf "dist-bin/$NAME.tar.gz" "$NAME"
+          echo "archive=dist-bin/$NAME.tar.gz" >> "$GITHUB_OUTPUT"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Smoke test binary
+        shell: bash
+        run: |
+          "dist-bin/${{ steps.package.outputs.name }}/gerty" --version
+          "dist-bin/${{ steps.package.outputs.name }}/gerty" examples/gradedId.lam
+
+      - name: Upload binary as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.package.outputs.name }}
+          path: ${{ steps.package.outputs.archive }}
+
+  release:
+    name: Attach binaries to release
+    needs: build-test
+    if: github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Upload to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: gh release upload "$TAG" artifacts/*.tar.gz --clobber --repo "${{ github.repository }}"
